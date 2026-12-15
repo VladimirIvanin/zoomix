@@ -11,6 +11,8 @@ export interface ZoomixOptions {
   sideTarget?: HTMLElement | null;
   /** Side window width / height. Positive number; null falls back to the HTML attribute or automatic sizing. */
   sideAspectRatio?: number | null;
+  /** CSS media query that must match. Undefined reads data-zoom-enabled-when; null clears the restriction. */
+  enabledWhen?: string | null;
   enabled?: boolean;
 }
 export interface ZoomixState {
@@ -40,6 +42,36 @@ const instanceKey = Symbol.for('zoomix.instance.v1');
 const anchorKey = Symbol.for('zoomix.anchor.v1');
 type Root = HTMLElement & { [instanceKey]?: Zoomix };
 type Target = HTMLElement & { [anchorKey]?: { users: number; added: boolean } };
+const controlAttrs = ['role', 'tabindex', 'aria-label', 'aria-pressed'] as const;
+const controlsAttribute = 'data-zoomix-controls';
+type ControlAttrs = Record<(typeof controlAttrs)[number], string | null>;
+interface ControlState {
+  attrs: ControlAttrs;
+  addedRootClass: boolean;
+  addedAnchor: boolean;
+}
+function restoreControlAttrs(element: HTMLElement, attrs: ControlAttrs) {
+  for (const name of controlAttrs) {
+    const value = attrs[name];
+    if (value === null) element.removeAttribute(name);
+    else if (typeof value === 'string') element.setAttribute(name, value);
+  }
+}
+function retainAnchor(element: Target) {
+  if (!element[anchorKey] && getComputedStyle(element).position !== 'static') return;
+  const state = element[anchorKey] ??= { users: 0, added: !element.classList.contains('zoomix-anchor') };
+  state.users++;
+  element.classList.add('zoomix-anchor');
+  return element;
+}
+function releaseAnchor(element?: Target) {
+  if (!element) return;
+  const state = element[anchorKey];
+  if (state && --state.users === 0) {
+    if (state.added) element.classList.remove('zoomix-anchor');
+    delete element[anchorKey];
+  }
+}
 const px = (value: number) => value + 'px';
 function place(el: HTMLElement, b: Box) {
   Object.assign(el.style, { left: px(b.x), top: px(b.y), width: px(b.w), height: px(b.h) });
@@ -83,7 +115,7 @@ export class Zoomix {
   private destroying = false;
   getState(): ZoomixState {
     const scale = this.options.scale ?? Number(this.root.dataset.zoomScale || 2);
-    return { enabled: this.options.enabled !== false, active: !!this.input,
+    return { enabled: this.enabled, active: !!this.input,
       visible: this.visible, loading: this.loading, destroyed: this.signal.aborted,
       mode: this.options.mode ?? (this.root.dataset.zoomix as ZoomMode) ?? 'inner',
       zoomOn: this.zoomOn,
@@ -101,7 +133,7 @@ export class Zoomix {
     if (state !== this.lastState) { this.lastState = state; this.emit('statechange'); }
   }
   open() {
-    if (this.signal.aborted || this.destroying || this.options.enabled === false) return;
+    if (this.signal.aborted || this.destroying || !this.enabled) return;
     this.centerOnRender = true;
     this.activate('keyboard');
   }
@@ -116,6 +148,7 @@ export class Zoomix {
       if (patch.sideTarget) this.resize.observe(patch.sideTarget);
     }
     this.options = { ...this.options, ...patch };
+    this.bindMedia();
     if (this.zoomOn !== zoomOn && this.input === 'mouse') this.close();
     if (this.options.enabled === false) this.close();
     this.changed();
@@ -128,8 +161,11 @@ export class Zoomix {
   private abort = new AbortController();
   private mutations!: MutationObserver;
   private resize!: ResizeObserver;
-  private attrs = new Map<string, string | null>();
-  private addedClasses: string[] = [];
+  private media?: MediaQueryList;
+  private mediaQuery = '';
+  private mediaMatches?: boolean;
+  private controls?: ControlState;
+  private rootAnchor?: Target;
   private frame = 0;
   private generation = 0;
   private source = '';
@@ -149,6 +185,60 @@ export class Zoomix {
   private get zoomOn(): ZoomOn {
     return (this.options.zoomOn ?? this.root.dataset.zoomOn) === 'click' ? 'click' : 'hover';
   }
+  private get enabled() {
+    return this.options.enabled !== false && this.mediaMatches !== false;
+  }
+
+  private bindMedia() {
+    if (this.signal.aborted || this.destroying) return;
+    const condition = this.options.enabledWhen === undefined ? this.root.dataset.zoomEnabledWhen : this.options.enabledWhen;
+    const query = condition?.trim() ?? '';
+    if (query !== this.mediaQuery) {
+      this.media?.removeEventListener('change', this.mediaChanged);
+      this.mediaQuery = query;
+      this.media = query ? window.matchMedia(query) : undefined;
+      this.media?.addEventListener('change', this.mediaChanged);
+    }
+    this.mediaChanged();
+  }
+
+  private mediaChanged = () => {
+    const matches = this.media?.matches ?? true;
+    if (matches === this.mediaMatches) return;
+    this.mediaMatches = matches;
+    if (matches) {
+      const attrs = Object.fromEntries(controlAttrs.map(name => [name, this.root.getAttribute(name)])) as ControlAttrs;
+      const addedRootClass = !this.root.classList.contains('zoomix-root');
+      this.root.classList.add('zoomix-root');
+      this.rootAnchor = retainAnchor(this.root);
+      this.controls = { attrs, addedRootClass, addedAnchor: this.rootAnchor?.[anchorKey]?.added === true };
+      // Carousel clones carry the original attributes alongside Zoomix's temporary controls.
+      this.root.setAttribute(controlsAttribute, JSON.stringify(this.controls));
+      this.root.setAttribute('role', 'button');
+      if (!this.root.hasAttribute('tabindex')) this.root.tabIndex = 0;
+      this.root.setAttribute('aria-pressed', 'false');
+      this.updateLabel();
+    } else {
+      this.restoreControls();
+      if (this.loading) {
+        this.generation++;
+        this.loading = false;
+      }
+      this.close();
+    }
+    this.changed();
+  };
+
+  private restoreControls() {
+    if (this.controls) {
+      if (this.controls.addedRootClass) this.root.classList.remove('zoomix-root');
+      restoreControlAttrs(this.root, this.controls.attrs);
+      this.root.removeAttribute(controlsAttribute);
+      this.controls = undefined;
+    }
+    releaseAnchor(this.rootAnchor);
+    this.rootAnchor = undefined;
+  }
 
   constructor(root: HTMLElement, options: ZoomixOptions = {}) {
     const mounted = (root as Root)[instanceKey];
@@ -159,13 +249,15 @@ export class Zoomix {
     // A carousel may deep-clone a slide while its zoom layer is visible.
     for (const child of root.querySelectorAll(':scope > .zoomix-view, :scope > .zoomix-mark')) child.remove();
     root.classList.remove('zoomix-touch');
-    for (const name of ['role', 'tabindex', 'aria-label', 'aria-pressed']) this.attrs.set(name, root.getAttribute(name));
-    root.setAttribute('role', 'button');
-    if (!root.hasAttribute('tabindex')) root.tabIndex = 0;
-    root.setAttribute('aria-pressed', 'false');
-    for (const name of ['zoomix-root', ...(getComputedStyle(root).position === 'static' ? ['zoomix-anchor'] : [])]) {
-      if (!root.classList.contains(name)) this.addedClasses.push(name);
-      root.classList.add(name);
+    const inheritedControls = root.getAttribute(controlsAttribute);
+    if (inheritedControls !== null) {
+      root.removeAttribute(controlsAttribute);
+      try {
+        const controls = JSON.parse(inheritedControls) as ControlState | null;
+        if (controls?.attrs) restoreControlAttrs(root, controls.attrs);
+        if (controls?.addedRootClass === true) root.classList.remove('zoomix-root');
+        if (controls?.addedAnchor === true) root.classList.remove('zoomix-anchor');
+      } catch { /* Ignore malformed control data. */ }
     }
     const opts = { signal: this.abort.signal };
     root.addEventListener('pointerenter', this.hover, opts);
@@ -187,10 +279,11 @@ export class Zoomix {
     this.resize.observe(root);
     if (options.sideTarget) this.resize.observe(options.sideTarget);
     this.mutations = new MutationObserver(records => {
-      if (records.some(r => r.type === 'attributes' ? r.target !== this.asset :
+      if (records.some(r => r.target === root && r.attributeName === 'data-zoom-enabled-when')) this.bindMedia();
+      if (records.some(r => r.type === 'attributes' ? r.attributeName !== 'data-zoom-enabled-when' && r.target !== this.asset :
         [...r.addedNodes, ...r.removedNodes].some(n => n instanceof Element && (n.matches('img:not(.zoomix-detail), picture, source') || n.querySelector('img:not(.zoomix-detail)'))))) this.refresh();
     });
-    this.mutations.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcset', 'sizes', 'data-zoom-src', 'media'] });
+    this.mutations.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcset', 'sizes', 'data-zoom-src', 'media', 'data-zoom-enabled-when'] });
     this.refresh();
     this.lastState = JSON.stringify(this.getState());
   }
@@ -200,10 +293,15 @@ export class Zoomix {
     if (this.img) this.resize.unobserve(this.img);
     this.img = this.root.querySelector('img:not(.zoomix-detail)');
     if (this.img) this.resize.observe(this.img);
-    if (!this.attrs.get('aria-label') && !this.root.hasAttribute('aria-labelledby')) {
+    this.bindMedia();
+    if (this.mediaMatches) this.updateLabel();
+    this.invalidate();
+  }
+
+  private updateLabel() {
+    if (!this.controls?.attrs['aria-label'] && !this.root.hasAttribute('aria-labelledby')) {
       this.root.setAttribute('aria-label', this.img?.alt ? 'Увеличить: ' + this.img.alt : 'Увеличить изображение');
     }
-    this.invalidate();
   }
 
   private invalidate() {
@@ -226,7 +324,7 @@ export class Zoomix {
   };
 
   private activate(input: Input) {
-    if (this.signal.aborted || this.destroying || this.options.enabled === false) return;
+    if (this.signal.aborted || this.destroying || !this.enabled) return;
     if (!this.input) {
       window.addEventListener('scroll', this.schedule, true);
       window.addEventListener('resize', this.schedule);
@@ -246,7 +344,7 @@ export class Zoomix {
     this.activate('mouse');
   };
   private down = (e: PointerEvent) => {
-    if (this.options.enabled === false || this.signal.aborted) return;
+    if (!this.enabled || this.signal.aborted) return;
     if (e.pointerType === 'mouse' && (this.zoomOn !== 'click' || e.button !== 0)) return;
     if (!e.isPrimary) { this.press = undefined; return; }
     this.press = { id: e.pointerId, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, time: e.timeStamp, moved: false };
@@ -256,7 +354,7 @@ export class Zoomix {
     }
   };
   private move = (e: PointerEvent) => {
-    if (this.options.enabled === false || this.signal.aborted) return;
+    if (!this.enabled || this.signal.aborted) return;
     const p = this.press;
     if (p && p.id === e.pointerId) p.moved ||= Math.hypot(e.clientX - p.x, e.clientY - p.y) > 7;
     if (e.pointerType === 'mouse') { this.hover(e); return; }
@@ -271,7 +369,7 @@ export class Zoomix {
   };
   private cancel = () => { this.press = undefined; };
   private up = (e: PointerEvent) => {
-    if (this.options.enabled === false || this.signal.aborted) return;
+    if (!this.enabled || this.signal.aborted) return;
     const p = this.press;
     this.press = undefined;
     if (!p || p.id !== e.pointerId || p.moved || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 7) return;
@@ -296,7 +394,7 @@ export class Zoomix {
     this.activate('touch');
   };
   private key = (e: KeyboardEvent) => {
-    if (this.options.enabled === false || this.signal.aborted) return;
+    if (!this.enabled || this.signal.aborted) return;
     if (e.key === 'Escape' && this.input) { this.close(); e.preventDefault(); return; }
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
@@ -394,14 +492,8 @@ export class Zoomix {
       if (target) {
         parent = target;
         if (this.anchoredTarget !== target) {
-          const shared = target as Target;
           // Targets can be shared by independently mounted instances or bundles.
-          if (shared[anchorKey] || getComputedStyle(target).position === 'static') {
-            const state = shared[anchorKey] ??= { users: 0, added: !target.classList.contains('zoomix-anchor') };
-            state.users++;
-            target.classList.add('zoomix-anchor');
-            this.anchoredTarget = shared;
-          }
+          this.anchoredTarget = retainAnchor(target);
         }
         const rect = target.getBoundingClientRect();
         box = { x: rect.left + target.clientLeft, y: rect.top + target.clientTop, w: target.clientWidth, h: target.clientHeight };
@@ -474,20 +566,15 @@ export class Zoomix {
     this.effectiveMode = this.effectiveScale = null;
     this.input = undefined;
     this.centerOnRender = false;
+    const press = this.press;
     this.press = undefined;
+    if (press && this.root.hasPointerCapture(press.id)) this.root.releasePointerCapture(press.id);
     this.panX = this.panY = 0;
     this.root.classList.remove('zoomix-touch');
-    this.root.setAttribute('aria-pressed', 'false');
+    if (this.mediaMatches) this.root.setAttribute('aria-pressed', 'false');
     this.view.remove();
     this.marker.remove();
-    const target = this.anchoredTarget;
-    if (target) {
-      const state = target[anchorKey];
-      if (state && --state.users === 0) {
-        if (state.added) target.classList.remove('zoomix-anchor');
-        delete target[anchorKey];
-      }
-    }
+    releaseAnchor(this.anchoredTarget);
     this.anchoredTarget = undefined;
     cancelAnimationFrame(this.frame);
     this.frame = 0;
@@ -506,13 +593,11 @@ export class Zoomix {
     this.asset = undefined;
     this.view.replaceChildren();
     this.abort.abort();
+    this.media?.removeEventListener('change', this.mediaChanged);
+    this.media = undefined;
     this.resize.disconnect();
     this.mutations.disconnect();
-    this.root.classList.remove(...this.addedClasses);
-    for (const [name, value] of this.attrs) {
-      if (value === null) this.root.removeAttribute(name);
-      else this.root.setAttribute(name, value);
-    }
+    this.restoreControls();
     delete this.root[instanceKey];
     this.changed();
     this.emit('destroy');
