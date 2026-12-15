@@ -14,9 +14,8 @@ await build({
     } },
   },
 });
-// Non-module browser script and downloadable integration sample stay unbundled.
+// The non-module browser script stays unbundled.
 cpSync('dist', 'site/dist', { recursive: true });
-cpSync('examples/insales.js', 'site/examples/insales.js');
 writeFileSync('site/index.html', '<!doctype html><html lang="ru"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=./docs/"><title>Zoomix</title><a href="./docs/">Zoomix — документация</a></html>');
 writeFileSync('site/.nojekyll', '');
 

@@ -20,11 +20,8 @@ try {
       assert.equal(new URL(page.url()).pathname, '/zoomix/examples/');
     }
   }
-  const sample = await page.request.get('http://127.0.0.1:4191/zoomix/examples/insales.js');
-  assert(sample.ok());
-  assert((await sample.text()).includes('mountProductGallery'));
   assert.deepEqual(failures, []);
-  console.log('Production site passed: project base URL, documentation, demos, sliders and downloadable sample.');
+  console.log('Production site passed: project base URL, documentation, demos and sliders.');
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));

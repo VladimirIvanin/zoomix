@@ -159,8 +159,7 @@ scope.close();
 scope.destroy();</code></pre>
         <p>Группа предоставляет getInstances(), refresh(), update(), close(), enable(), disable(), destroy(), on() и signal. Новые фото подключаются автоматически, удалённые освобождаются. Управляемые фото используют собственный селектор без data-zoomix. У фотографии один владелец. Скрытие сохраняет группу; удаление её корня уничтожает группу.</p>
         <p>События: statechange, open, close, loadstart, load, error, destroy; у группы также mount и unmount. Метод on() возвращает функцию отписки и принимает { once, signal }. События фото содержат element, instance и state; группа добавляет scope. Собственный destroy группы не содержит instance. История событий не воспроизводится. Ошибки обработчиков не прерывают очистку.</p>
-        <p>open означает появление увеличения, close — его скрытие. Сначала приходит statechange, затем соответствующее событие. События загрузки сообщают source, requestedSource и fallback. Устаревшие ответы игнорируются. Сигналы времени жизни прерываются до финального destroy. Внешние подписки InSales привязывайте к scope.signal.</p>
-        <p><a href="../examples/insales.js">Примеры галереи, AJAX-списка и быстрого просмотра InSales</a>. Полный контракт описан в README репозитория.</p>
+        <p>open означает появление увеличения, close — его скрытие. Сначала приходит statechange, затем соответствующее событие. События загрузки сообщают source, requestedSource и fallback. Устаревшие ответы игнорируются. Сигналы времени жизни прерываются до финального destroy. Внешние подписки привязывайте к scope.signal.</p>
       </section>
       <section id="methods">
         <div class="section-heading"><span>04</span><h2>Методы</h2></div>
